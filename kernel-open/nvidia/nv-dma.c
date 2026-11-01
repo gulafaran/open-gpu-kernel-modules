@@ -180,7 +180,7 @@ NV_STATUS nv_create_dma_map_scatterlist(nv_dma_map_t *dma_map)
 
     if (dma_map->import_sgt && (num_submaps != 1))
     {
-        return -EINVAL;
+        return NV_ERR_NOT_SUPPORTED;
     }
 
     dma_map->mapping.discontig.submap_count = NvU64_LO32(num_submaps);
@@ -324,6 +324,10 @@ void nv_destroy_dma_map_scatterlist(nv_dma_map_t *dma_map)
     os_free_mem(dma_map->mapping.discontig.submaps);
 }
 
+/*
+ * Fills va_array with at most dma_map->page_count addresses; fails if the
+ * mapping covers fewer pages than that.
+ */
 static NV_STATUS nv_load_dma_map_scatterlist(
     nv_dma_map_t *dma_map,
     NvU64 *va_array
@@ -344,12 +348,21 @@ static NV_STATUS nv_load_dma_map_scatterlist(
              */
             for (sg_addr = sg_dma_address(sg), sg_len = sg_dma_len(sg),
                     sg_off = 0, k = 0;
-                 (sg_off < sg_len) && (k < submap->page_count);
+                 (sg_off < sg_len) && (k < submap->page_count) &&
+                     (l < dma_map->page_count);
                  sg_off += PAGE_SIZE, l++, k++)
             {
                 va_array[l] = sg_addr + sg_off;
             }
         }
+    }
+
+    if (l != dma_map->page_count)
+    {
+        nv_printf(NV_DBG_ERRORS,
+                  "NVRM: DMA mapping covers %llu pages, expected %llu\n",
+                  l, dma_map->page_count);
+        return NV_ERR_INVALID_STATE;
     }
 
     return NV_OK;
