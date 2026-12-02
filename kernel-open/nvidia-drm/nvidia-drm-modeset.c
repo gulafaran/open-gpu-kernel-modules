@@ -1228,6 +1228,31 @@ static void nv_drm_queue_held_fbs(struct nv_drm_device *nv_dev,
     mod_delayed_work(nv_drm_percpu_wq, &nv_dev->held_fbs_work, 0);
 }
 
+/*
+ * Whether the commit, already swapped in, only moved the cursor of crtc
+ * without changing its framebuffer.
+ */
+static bool nv_drm_cursor_moved(struct drm_crtc *crtc,
+                                nv_drm_atomic_state_base_t *state)
+{
+    const struct drm_plane_state *old_cursor, *new_cursor;
+
+    if (crtc->cursor == NULL) {
+        return false;
+    }
+
+    old_cursor = drm_atomic_get_old_plane_state(state, crtc->cursor);
+    if (old_cursor == NULL || old_cursor->crtc != crtc ||
+        old_cursor->fb == NULL) {
+        return false;
+    }
+
+    new_cursor = crtc->cursor->state;
+    return new_cursor->crtc == crtc && new_cursor->fb == old_cursor->fb &&
+           (new_cursor->crtc_x != old_cursor->crtc_x ||
+            new_cursor->crtc_y != old_cursor->crtc_y);
+}
+
 int nv_drm_atomic_commit(struct drm_device *dev,
                          nv_drm_atomic_state_base_t *state,
                          bool nonblock)
@@ -1379,6 +1404,24 @@ int nv_drm_atomic_commit(struct drm_device *dev,
         }
 
         if (nv_new_crtc_state->nv_flip != NULL) {
+            bool vblank_ref = false;
+
+            /*
+             * A cursor move can complete without a layer flip, so nothing
+             * keeps vblank interrupts on while only the cursor moves. Once
+             * they are off, the vblank count and time stop advancing and the
+             * event below would carry those of the last vblank before that.
+             * Taking a reference brings them up to date and keeps the
+             * interrupts on while the moves continue.
+             */
+            if (nv_drm_vblank_module_param &&
+                nv_new_crtc_state->nv_flip->event != NULL &&
+                crtc_state->active && crtc->state->active &&
+                !__nv_drm_crtc_state_vrr_enabled(crtc->state) &&
+                nv_drm_cursor_moved(crtc, state)) {
+                vblank_ref = drm_crtc_vblank_get(crtc) == 0;
+            }
+
             /*
              * Then, if no more pending flips for this crtc, deliver event for the
              * current flip.
@@ -1393,6 +1436,10 @@ int nv_drm_atomic_commit(struct drm_device *dev,
                                            nv_new_crtc_state->nv_flip->event);
             }
             spin_unlock(&dev->event_lock);
+
+            if (vblank_ref) {
+                drm_crtc_vblank_put(crtc);
+            }
 
             nv_drm_free(nv_new_crtc_state->nv_flip);
             nv_new_crtc_state->nv_flip = NULL;
