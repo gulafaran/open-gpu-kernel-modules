@@ -4964,6 +4964,15 @@ CompletionNotifierEventDeferredWork(void *dataPtr, NvU32 dataU32)
 {
     NVDispFlipOccurredEventDataEvoRec *pEventData = dataPtr;
 
+    if (pEventData->layer == NVKMS_MAIN_LAYER) {
+        // dataU32 holds the low 32 bits of when the event arrived, in us.
+        const NvU64 nowUs = nvkms_get_usec();
+        const NvU64 eventUs = nowUs - (NvU32)((NvU32)nowUs - dataU32);
+
+        nvVrrLfcNotifyFlipLatched(pEventData->pDispEvo, pEventData->apiHead,
+                                  eventUs);
+    }
+
     nvSendFlipOccurredEventEvo(pEventData->pDispEvo, pEventData->apiHead,
                                pEventData->layer);
 }
@@ -4971,10 +4980,14 @@ CompletionNotifierEventDeferredWork(void *dataPtr, NvU32 dataU32)
 static void CompletionNotifierEvent(void *arg, void *pEventDataVoid,
                                     NvU32 hEvent, NvU32 Data, NV_STATUS Status)
 {
+  /*
+   * Record when the flip took effect here, in the interrupt bottom half: the
+   * deferred work can run much later, once it gets the nvkms_lock.
+   */
   (void) nvkms_alloc_timer_with_ref_ptr(
         CompletionNotifierEventDeferredWork, /* callback */
         arg, /* argument (this is a ref_ptr to NVDispFlipOccurredEventDataEvoRec) */
-        0,   /* dataU32 */
+        (NvU32)nvkms_get_usec(), /* dataU32: when the flip took effect */
         0);  /* timeout: schedule the work immediately */
 }
 

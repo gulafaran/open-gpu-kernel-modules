@@ -37,6 +37,7 @@
 #include <linux/freezer.h>
 #include <linux/poll.h>
 #include <linux/cdev.h>
+#include <linux/hrtimer.h>
 
 #include <acpi/video.h>
 
@@ -119,6 +120,13 @@ MODULE_PARM_DESC(vrr_lfc,
                  "Low framerate compensation: when the frame rate gets close to the "
                  "minimum VRR refresh rate, repeat frames at a predicted interval "
                  "instead of only when the display's minimum refresh rate forces it");
+
+static bool vrr_lfc_lowest_multiplier = false;
+module_param_named(vrr_lfc_lowest_multiplier, vrr_lfc_lowest_multiplier, bool, 0644);
+MODULE_PARM_DESC(vrr_lfc_lowest_multiplier,
+                 "Low framerate compensation: repeat each frame as few times as fits "
+                 "in the VRR range (e.g. 30 fps at 60 Hz), instead of choosing the "
+                 "refresh rate closest to the middle of the range");
 
 /* These parameters are used for fault injection tests.  Normally the defaults
  * should be used. */
@@ -315,7 +323,13 @@ NvBool nvkms_vrr_lfc(void)
     return READ_ONCE(vrr_lfc);
 }
 
-noinline void nvkms_vrr_lfc_event(NvU32 apiHead, enum NvKmsVrrLfcEvent event)
+NvBool nvkms_vrr_lfc_lowest_multiplier(void)
+{
+    return READ_ONCE(vrr_lfc_lowest_multiplier);
+}
+
+noinline void nvkms_vrr_lfc_event(NvU32 gpuId, NvU32 apiHead,
+                                  enum NvKmsVrrLfcEvent event)
 {
 }
 
@@ -1050,10 +1064,12 @@ void* nvkms_dec_ref(struct nvkms_ref_ptr *ref_ptr)
 struct nvkms_timer_t {
     nv_kthread_q_item_t nv_kthread_q_item;
     struct timer_list kernel_timer;
+    struct hrtimer hr_timer;
     NvBool cancel;
     NvBool complete;
     NvBool isRefPtr;
     NvBool kernel_timer_created;
+    NvBool hr_timer_created;
     nvkms_timer_proc_t *proc;
     void *dataPtr;
     NvU32 dataU32;
@@ -1090,6 +1106,9 @@ static void nvkms_kthread_q_callback(void *arg)
      */
     if (timer->kernel_timer_created) {
         nv_timer_delete_sync(&timer->kernel_timer);
+    }
+    if (timer->hr_timer_created) {
+        hrtimer_cancel(&timer->hr_timer);
     }
 
     /*
@@ -1159,9 +1178,21 @@ inline static void nvkms_timer_callback_typed_data(struct timer_list *timer)
     _nvkms_timer_callback_internal(nvkms_timer);
 }
 
+static enum hrtimer_restart nvkms_hrtimer_callback(struct hrtimer *hr_timer)
+{
+    struct nvkms_timer_t *nvkms_timer =
+            container_of(hr_timer, struct nvkms_timer_t, hr_timer);
+
+    /* In hard IRQ context; nvkms_queue_work() only takes an IRQ-safe lock. */
+    _nvkms_timer_callback_internal(nvkms_timer);
+
+    return HRTIMER_NORESTART;
+}
+
 static void
 nvkms_init_timer(struct nvkms_timer_t *timer, nvkms_timer_proc_t *proc,
-                 void *dataPtr, NvU32 dataU32, NvBool isRefPtr, NvU64 usec)
+                 void *dataPtr, NvU32 dataU32, NvBool isRefPtr,
+                 NvBool highRes, NvU64 usec)
 {
     unsigned long flags = 0;
 
@@ -1190,6 +1221,18 @@ nvkms_init_timer(struct nvkms_timer_t *timer, nvkms_timer_proc_t *proc,
     if (usec == 0) {
         timer->kernel_timer_created = NV_FALSE;
         nvkms_queue_work(&nvkms_kthread_q, &timer->nv_kthread_q_item);
+    } else if (highRes) {
+#if defined(NV_HRTIMER_SETUP_PRESENT)
+        hrtimer_setup(&timer->hr_timer, nvkms_hrtimer_callback,
+                      CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+#else
+        hrtimer_init(&timer->hr_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+        timer->hr_timer.function = nvkms_hrtimer_callback;
+#endif
+
+        timer->hr_timer_created = NV_TRUE;
+        hrtimer_start(&timer->hr_timer, ns_to_ktime(usec * NSEC_PER_USEC),
+                      HRTIMER_MODE_REL);
     } else {
         timer_setup(&timer->kernel_timer, nvkms_timer_callback_typed_data, 0);
 
@@ -1207,7 +1250,21 @@ nvkms_alloc_timer(nvkms_timer_proc_t *proc,
     // nvkms_alloc_timer cannot be called from an interrupt context.
     struct nvkms_timer_t *timer = nvkms_alloc(sizeof(*timer), NV_FALSE);
     if (timer) {
-        nvkms_init_timer(timer, proc, dataPtr, dataU32, NV_FALSE, usec);
+        nvkms_init_timer(timer, proc, dataPtr, dataU32, NV_FALSE, NV_FALSE,
+                         usec);
+    }
+    return timer;
+}
+
+nvkms_timer_handle_t*
+nvkms_alloc_hrtimer(nvkms_timer_proc_t *proc,
+                    void *dataPtr, NvU32 dataU32,
+                    NvU64 usec)
+{
+    struct nvkms_timer_t *timer = nvkms_alloc(sizeof(*timer), NV_FALSE);
+    if (timer) {
+        nvkms_init_timer(timer, proc, dataPtr, dataU32, NV_FALSE, NV_TRUE,
+                         usec);
     }
     return timer;
 }
@@ -1224,7 +1281,8 @@ nvkms_alloc_timer_with_ref_ptr(nvkms_timer_proc_t *proc,
         // Reference the ref_ptr to make sure that it doesn't get freed before
         // the timer fires.
         nvkms_inc_ref(ref_ptr);
-        nvkms_init_timer(timer, proc, ref_ptr, dataU32, NV_TRUE, usec);
+        nvkms_init_timer(timer, proc, ref_ptr, dataU32, NV_TRUE, NV_FALSE,
+                         usec);
     }
 
     return timer != NULL;
@@ -2301,7 +2359,9 @@ restart:
     spin_lock_irqsave(&nvkms_timers.lock, flags);
 
     list_for_each_entry_safe(timer, tmp_timer, &nvkms_timers.list, timers_list) {
-        if (timer->kernel_timer_created) {
+        if (timer->kernel_timer_created || timer->hr_timer_created) {
+            NvBool deactivated;
+
             /*
              * We delete pending timers and check whether it was being executed
              * (returns 0) or we have deactivated it before execution (returns 1).
@@ -2309,11 +2369,17 @@ restart:
              * completion, and we wait for queue completion with
              * nv_kthread_q_stop below.
              */
+            if (timer->hr_timer_created) {
+                deactivated = (hrtimer_cancel(&timer->hr_timer) == 1);
+            } else {
 #if !defined(NV_BSD) && NV_IS_EXPORT_SYMBOL_PRESENT_timer_delete_sync
-            if (timer_delete_sync(&timer->kernel_timer) == 1) {
+                deactivated = (timer_delete_sync(&timer->kernel_timer) == 1);
 #else
-            if (del_timer_sync(&timer->kernel_timer) == 1) {
+                deactivated = (del_timer_sync(&timer->kernel_timer) == 1);
 #endif
+            }
+
+            if (deactivated) {
                 /*  We've deactivated timer so we need to clean after it */
                 list_del(&timer->timers_list);
 

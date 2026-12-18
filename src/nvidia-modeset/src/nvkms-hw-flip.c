@@ -3424,8 +3424,21 @@ void nvPostFlip(NVDevEvoRec *pDevEvo,
 
             pNewState = &pWorkArea->sd[sd].head[head].newState;
             if (pNewState->dirty.layer[NVKMS_MAIN_LAYER]) {
-                nvVrrLfcNotifyFlip(pDispEvo, apiHead,
-                                   pNewState->layer[NVKMS_MAIN_LAYER].tearing);
+                const NVFlipChannelEvoHwState *pMain =
+                    &pNewState->layer[NVKMS_MAIN_LAYER];
+                /*
+                 * The flip's completion notifier event tells LFC when the
+                 * frame took effect, if the flip wakes it up and it is
+                 * registered (see CompletionNotifierEvent()).
+                 */
+                const NvBool latchEvent =
+                    pMain->completionNotifier.awaken &&
+                    (pMain->completionNotifier.surface.pSurfaceEvo != NULL) &&
+                    (pDevEvo->head[head].layer[NVKMS_MAIN_LAYER]->
+                        completionNotifierEventHandle != 0);
+
+                nvVrrLfcNotifyFlip(pDispEvo, apiHead, pMain->tearing,
+                                   latchEvent);
             }
         }
     }

@@ -3118,6 +3118,29 @@ compile_test() {
             compile_check_conftest "$CODE" "NV_KTIME_GET_RAW_TS64_PRESENT" "" "functions"
         ;;
 
+        hrtimer_setup)
+            #
+            # Determine if hrtimer_setup() is present. It replaced
+            # hrtimer_init(), which newer kernels don't have anymore.
+            #
+            # Compile a call with the right arguments rather than checking
+            # for the export: a false negative would fall back to
+            # hrtimer_init() and break the build on kernels without it.
+            #
+            CODE="
+            #include <linux/hrtimer.h>
+
+            static enum hrtimer_restart conftest_hrtimer_fn(struct hrtimer *t) {
+                return HRTIMER_NORESTART;
+            }
+
+            void conftest_hrtimer_setup(struct hrtimer *timer) {
+                hrtimer_setup(timer, conftest_hrtimer_fn, CLOCK_MONOTONIC,
+                              HRTIMER_MODE_REL);
+            }"
+            compile_check_conftest "$CODE" "NV_HRTIMER_SETUP_PRESENT" "" "types"
+        ;;
+
         vmalloc_has_pgprot_t_arg)
             #
             # Determine if __vmalloc has the 'pgprot' argument.

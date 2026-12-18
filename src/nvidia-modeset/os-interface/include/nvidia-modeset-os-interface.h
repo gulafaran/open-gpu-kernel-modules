@@ -131,9 +131,11 @@ NvBool nvkms_enable_overlay_layers(void);
 NvBool nvkms_opportunistic_flip_sync(void);
 NvBool nvkms_modeset_changed_heads_only(void);
 NvBool nvkms_vrr_lfc(void);
+NvBool nvkms_vrr_lfc_lowest_multiplier(void);
 
 /*
  * What LFC did, for kprobes: functions in the NVKMS core can't be probed.
+ * apiHead tells apart the displays of one GPU, gpuId the GPUs.
  */
 enum NvKmsVrrLfcEvent {
     NVKMS_VRR_LFC_EVENT_REPEAT = 0,
@@ -142,7 +144,8 @@ enum NvKmsVrrLfcEvent {
     NVKMS_VRR_LFC_EVENT_COLLISION = 3,
     NVKMS_VRR_LFC_EVENT_BACKOFF = 4,
 };
-void nvkms_vrr_lfc_event(NvU32 apiHead, enum NvKmsVrrLfcEvent event);
+void nvkms_vrr_lfc_event(NvU32 gpuId, NvU32 apiHead,
+                         enum NvKmsVrrLfcEvent event);
 NvBool nvkms_debug_logging(void);
 void nvkms_extcon_report_hdmi(NvBool state);
 void nvkms_extcon_report_hdmi_audio(NvBool state);
@@ -279,6 +282,17 @@ typedef struct nvkms_timer_t nvkms_timer_handle_t;
 nvkms_timer_handle_t* nvkms_alloc_timer (nvkms_timer_proc_t *proc,
                                          void *dataPtr, NvU32 dataU32,
                                          NvU64 usec);
+
+/*!
+ * Like nvkms_alloc_timer(), but with a high resolution timer: the callback is
+ * called close to usec from now, instead of on a scheduler tick at or after
+ * it. Use this for timers that something on screen depends on.
+ *
+ * Free the returned handle with nvkms_free_timer().
+ */
+nvkms_timer_handle_t* nvkms_alloc_hrtimer(nvkms_timer_proc_t *proc,
+                                          void *dataPtr, NvU32 dataU32,
+                                          NvU64 usec);
 
 /*!
  * Schedule a callback function to be called in the future.
