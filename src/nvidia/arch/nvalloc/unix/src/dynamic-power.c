@@ -2841,9 +2841,14 @@ NV_STATUS NV_API_CALL rm_transition_dynamic_power(
         threadStateResetTimeout(pGpu);
     }
 
-    // Sampled once, so that the unlock below matches.
+    //
+    // Not once the firmware console is gone: the caller can hold the dynamic
+    // power mutex, which NVKMS takes with the console lock held when fbcon does
+    // a modeset. Sampled once, so that the unlock below matches.
+    //
     bDisableConsoleAccess = nv->client_managed_console &&
-                            !nv->sysmem_mapped_console;
+                            !nv->sysmem_mapped_console &&
+                            !nv->fw_console_disabled;
     if (bDisableConsoleAccess)
     {
         os_disable_console_access();
