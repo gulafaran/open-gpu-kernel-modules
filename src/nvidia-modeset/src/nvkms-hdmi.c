@@ -2383,9 +2383,10 @@ static void SaveTrainedFrlCaps(NVDpyEvoPtr pDpyEvo)
 
 /*
  * Go back to the caps of the last successful link training when the link can't
- * be assessed. A sink that just woke up may not be ready for link training for
- * a while, and without FRL caps its FRL-only modes would be gone from the mode
- * list until the display is probed again.
+ * be assessed, or when a display that is off only trains at a lower rate. A
+ * sink that just woke up may not be ready for link training for a while, and
+ * without these caps its FRL-only modes (or those that need the higher rate)
+ * would be gone from the mode list until the display is probed again.
  *
  * The caps stay in use while modesets are failing, because a retry gives a slow
  * sink more time. Stop after the last failure that is reported, so that clients
@@ -2418,9 +2419,10 @@ NvBool nvHdmiFrlRestoreTrainedCaps(NVDpyEvoPtr pDpyEvo)
     pDpyEvo->hdmi.frlCapsRestored = TRUE;
 
     if (!wasRestored) {
+        pDpyEvo->hdmi.frlRestoredAssessments = 0;
         nvEvoLogDisp(pDpyEvo->pDispEvo, EVO_LOG_WARN,
-                     "HDMI FRL link assessment failed, "
-                     "keeping the caps of the last link training.");
+                     "HDMI FRL link assessment didn't reach the rate of the "
+                     "last link training, keeping its caps.");
     }
 
     return TRUE;
@@ -2487,6 +2489,22 @@ NvBool nvHdmiFrlAssessLink(NVDpyEvoPtr pDpyEvo)
         /* The library reports success when training failed at every rate. */
         return bPerformLinkTrainingToAssess ?
             nvHdmiFrlRestoreTrainedCaps(pDpyEvo) : FALSE;
+    }
+
+    /*
+     * A sink that is waking up, e.g. on resume, may train at a lower rate only.
+     * For a display that is off, that would replace the caps of the last link
+     * training, and with them the modes that need the higher rate, until the
+     * sink is hotplugged. Keep them instead: as restored caps, the display is
+     * assessed again on the next probes while it is off, and the link training
+     * of its next modeset decides.
+     */
+    if (bPerformLinkTrainingToAssess && !bIsDisplayActive &&
+        pDpyEvo->hdmi.lastTrainedFrl.valid &&
+        (pDpyEvo->hdmi.sinkCaps.linkMaxFRLRate <
+         pDpyEvo->hdmi.lastTrainedFrl.sinkCaps.linkMaxFRLRate) &&
+        nvHdmiFrlRestoreTrainedCaps(pDpyEvo)) {
+        return TRUE;
     }
 
     pDpyEvo->hdmi.frlCapsRestored = FALSE;
