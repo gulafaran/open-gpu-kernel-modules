@@ -705,6 +705,17 @@ void Edid::applyEdidWorkArounds(NvU32 warFlag, const DpMonitorDenylistData *pDen
                 this->WARFlags.bDisableDownspread = true;
             }
             break;
+
+        // Gigabyte
+        case 0x541C:
+            if (ProductID == 0x270D)
+            {
+                // M27Q sometimes fails to train at its max link config.
+                this->WARFlags.powerOnBeforeLt = true;
+                DP_PRINTF(DP_NOTICE, "DP-WAR> Power on Gigabyte M27Q before link training.");
+            }
+            break;
+
         case 0x545A: // VRT Varjo XR3
             if (ProductID == 0x5841 || ProductID == 0x5842 || ProductID == 0x5843)
             {
