@@ -1919,6 +1919,8 @@ virtmemUnmapFrom_IMPL
         pDmaMappingInfoLeft->pMemoryRef         = pDmaMappingInfo->pMemoryRef;
         pDmaMappingInfoLeft->addressTranslation = pDmaMappingInfo->addressTranslation;
         pDmaMappingInfoLeft->mapPageSize        = pDmaMappingInfo->mapPageSize;
+        pDmaMappingInfoLeft->aperture           = pDmaMappingInfo->aperture;
+        pDmaMappingInfoLeft->bNeedL2InvalidateAtUnmap = pDmaMappingInfo->bNeedL2InvalidateAtUnmap;
 
         NV_ASSERT_OK_OR_GOTO(status,
             memdescCreateSubMem(&pDmaMappingInfoLeft->pMemDesc, pDmaMappingInfo->pMemDesc, pGpu,
@@ -1938,6 +1940,8 @@ virtmemUnmapFrom_IMPL
         pDmaMappingInfoRight->pMemoryRef         = pDmaMappingInfo->pMemoryRef;
         pDmaMappingInfoRight->addressTranslation = pDmaMappingInfo->addressTranslation;
         pDmaMappingInfoRight->mapPageSize        = pDmaMappingInfo->mapPageSize;
+        pDmaMappingInfoRight->aperture           = pDmaMappingInfo->aperture;
+        pDmaMappingInfoRight->bNeedL2InvalidateAtUnmap = pDmaMappingInfo->bNeedL2InvalidateAtUnmap;
 
         NV_ASSERT_OK_OR_GOTO(status,
             memdescCreateSubMem(&pDmaMappingInfoRight->pMemDesc, pDmaMappingInfo->pMemDesc, pGpu,
@@ -1958,6 +1962,8 @@ virtmemUnmapFrom_IMPL
         pDmaMappingInfoUnmap->pMemoryRef         = pDmaMappingInfo->pMemoryRef;
         pDmaMappingInfoUnmap->addressTranslation = pDmaMappingInfo->addressTranslation;
         pDmaMappingInfoUnmap->mapPageSize        = pDmaMappingInfo->mapPageSize;
+        pDmaMappingInfoUnmap->aperture           = pDmaMappingInfo->aperture;
+        pDmaMappingInfoUnmap->bNeedL2InvalidateAtUnmap = pDmaMappingInfo->bNeedL2InvalidateAtUnmap;
 
         NV_ASSERT_OK_OR_GOTO(status,
             memdescCreateSubMem(&pDmaMappingInfoUnmap->pMemDesc, pDmaMappingInfo->pMemDesc, pGpu,
