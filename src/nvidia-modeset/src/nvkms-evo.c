@@ -5724,8 +5724,6 @@ void nvFreeCoreChannelEvo(NVDevEvoPtr pDevEvo)
     /* Descriptors bound to this core channel need a new bind. */
     pDevEvo->surfaceDescGeneration++;
 
-    FreeAllHeadCRC32Captures(pDevEvo);
-
     ClearApiHeadState(pDevEvo);
 
     nvEvoCancelPostFlipIMPTimer(pDevEvo);
@@ -5778,6 +5776,9 @@ void nvFreeCoreChannelEvo(NVDevEvoPtr pDevEvo)
 
     nvRMFreeWindowChannels(pDevEvo);
     nvRMFreeEvoCoreChannel(pDevEvo);
+
+    /* A capture can still be running until the core channel is gone. */
+    FreeAllHeadCRC32Captures(pDevEvo);
 
     if (pDevEvo->displayHandle != 0) {
         if (nvRmApiFree(nvEvoGlobal.clientHandle,
@@ -9494,6 +9495,8 @@ done:
 #define CRC_CAPTURE_SWITCH_AT   1024
 /* Give up waiting for DONE after this many reads (frames, roughly). */
 #define CRC_CAPTURE_SWITCH_READS 64
+/* How long stopping a capture waits for DONE. */
+#define CRC_CAPTURE_STOP_TIMEOUT_US 100000
 
 ct_assert(NVC37D_NOTIFIER_CRC_CRC_ENTRY0_13 +
           ((CRC_CAPTURE_ENTRIES - 1) * CRC_CAPTURE_ENTRY_WORDS) <
@@ -9516,17 +9519,15 @@ static void FreeHeadCRC32Capture(NVDevEvoPtr pDevEvo, NvU32 apiHead)
 }
 
 /*
- * The core channel is going away and with it the notifier bindings and the
- * CRC programming; nothing is written to the notifiers after this.
+ * The core channel is gone and with it the notifier bindings and the CRC
+ * programming, so nothing is written to the notifiers anymore.
  */
 static void FreeAllHeadCRC32Captures(NVDevEvoPtr pDevEvo)
 {
     NvU32 apiHead;
 
     for (apiHead = 0; apiHead < ARRAY_LEN(pDevEvo->crcCapture); apiHead++) {
-        if (pDevEvo->crcCapture[apiHead].enabled) {
-            FreeHeadCRC32Capture(pDevEvo, apiHead);
-        }
+        FreeHeadCRC32Capture(pDevEvo, apiHead);
     }
 }
 
@@ -9571,6 +9572,31 @@ static void DisarmHeadCRC32Capture(NVDispEvoPtr pDispEvo, NvU32 apiHead,
     nvEvoUpdateAndKickOff(pDispEvo, sync, &updateState, TRUE /* releaseElv */);
 }
 
+/* Wait until the hardware is through with ctx[index]. */
+static void WaitForHeadCRC32Done(NVDevEvoPtr pDevEvo, NvU32 apiHead,
+                                 NvU32 index)
+{
+    volatile const NvU32 *pNotifier =
+        pDevEvo->crcCapture[apiHead].ctx[index].cpuAddress;
+    NvU64 startTime = 0;
+
+    while (!FLD_TEST_DRF(C37D, _NOTIFIER_CRC_STATUS_0, _DONE, _TRUE,
+                         pNotifier[NVC37D_NOTIFIER_CRC_STATUS_0])) {
+        if (nvExceedsTimeoutUSec(pDevEvo, &startTime,
+                                 CRC_CAPTURE_STOP_TIMEOUT_US)) {
+            nvEvoLogDev(pDevEvo, EVO_LOG_WARN,
+                        "CRC capture on head %d didn't finish", apiHead);
+            break;
+        }
+        nvkms_usleep(100);
+    }
+}
+
+/*
+ * Stop the capture, but keep its notifiers for the next one until the core
+ * channel is freed. The hardware can still write to them after the disarming
+ * update completed, and never reports DONE if the head was shut down.
+ */
 void nvStopHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
 {
     NVDevEvoPtr pDevEvo = pDispEvo->pDevEvo;
@@ -9581,15 +9607,24 @@ void nvStopHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
     }
 
     /*
-     * Wait for the disarm to take effect before freeing the notifiers. The
-     * methods are pending in the core channel while the console owns it;
+     * The methods are pending in the core channel while the console owns it;
      * they are replaced by the core init methods then.
      */
     if (!pDevEvo->coreInitMethodsPending) {
+        const NvU8 cur = pDevEvo->crcCapture[apiHead].cur;
+        /* While switching, the other notifier is the armed one. */
+        const NvU8 armed =
+            pDevEvo->crcCapture[apiHead].switching ? cur ^ 1 : cur;
+        const NvU32 hwHead = pDevEvo->crcCapture[apiHead].hwHead;
+
         DisarmHeadCRC32Capture(pDispEvo, apiHead, TRUE /* sync */);
+
+        if (nvHeadIsActive(pDispEvo, hwHead)) {
+            WaitForHeadCRC32Done(pDevEvo, apiHead, armed);
+        }
     }
 
-    FreeHeadCRC32Capture(pDevEvo, apiHead);
+    pDevEvo->crcCapture[apiHead].enabled = FALSE;
 }
 
 NvBool nvStartHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
@@ -9614,15 +9649,20 @@ NvBool nvStartHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
     for (i = 0; i < ARRAY_LEN(pDevEvo->crcCapture[apiHead].ctx); i++) {
         NVEvoDmaPtr pDma = &pDevEvo->crcCapture[apiHead].ctx[i];
 
-        if (!nvRmAllocEvoDma(pDevEvo, pDma, CRC_CAPTURE_SIZE - 1,
-                             DRF_DEF(OS03, _FLAGS, _TYPE, _NOTIFIER))) {
-            goto fail;
-        }
+        /* Kept from an earlier capture, see nvStopHeadCRC32CaptureEvo(). */
+        if (pDma->memoryHandle == 0) {
+            if (!nvRmAllocEvoDma(pDevEvo, pDma, CRC_CAPTURE_SIZE - 1,
+                                 DRF_DEF(OS03, _FLAGS, _TYPE, _NOTIFIER))) {
+                goto fail;
+            }
 
-        if (pDevEvo->hal->BindSurfaceDescriptor(pDevEvo, pDevEvo->core,
-                                                &pDma->surfaceDesc) !=
-            NVOS_STATUS_SUCCESS) {
-            goto fail;
+            if (pDevEvo->hal->BindSurfaceDescriptor(pDevEvo, pDevEvo->core,
+                                                    &pDma->surfaceDesc) !=
+                NVOS_STATUS_SUCCESS) {
+                /* The hardware never got this one, so it can be freed. */
+                nvRmFreeEvoDma(pDevEvo, pDma);
+                goto fail;
+            }
         }
 
         /* An entry that is still zero hasn't been written yet. */
@@ -9630,6 +9670,10 @@ NvBool nvStartHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
     }
 
     pDevEvo->crcCapture[apiHead].hwHead = hwHead;
+    pDevEvo->crcCapture[apiHead].readIdx = 0;
+    pDevEvo->crcCapture[apiHead].cur = 0;
+    pDevEvo->crcCapture[apiHead].switchReads = 0;
+    pDevEvo->crcCapture[apiHead].switching = FALSE;
 
     if (!ArmHeadCRC32Capture(pDispEvo, apiHead, 0)) {
         goto fail;
@@ -9642,7 +9686,6 @@ NvBool nvStartHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead)
 fail:
     nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
                 "Failed to start CRC capture on head %d", apiHead);
-    FreeHeadCRC32Capture(pDevEvo, apiHead);
     return FALSE;
 }
 
@@ -9724,8 +9767,14 @@ NvBool nvReadHeadCRC32CaptureEvo(NVDispEvoPtr pDispEvo, NvU32 apiHead,
             FLD_TEST_DRF(C37D, _NOTIFIER_CRC_STATUS_0, _DONE, _TRUE,
                          pNotifier[NVC37D_NOTIFIER_CRC_STATUS_0]);
 
+        /*
+         * The lost frame comes after the last entries of this notifier, but
+         * the caller counts *pLostEntries before the entries returned with it:
+         * switch on a later read if there still were some.
+         */
         if (!ReadHeadCRC32Entries(pDevEvo, apiHead, source, maxEntries,
-                                  pCrcs, pNumEntries)) {
+                                  pCrcs, pNumEntries) ||
+            (*pNumEntries > 0)) {
             return TRUE;
         }
 

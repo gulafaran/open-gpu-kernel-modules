@@ -70,7 +70,7 @@ void nvRmPauseDP(NVDevEvoPtr pDevEvo);
 NvBool nvRmSetDpmsEvo(NVDpyEvoPtr pDpyEvo, NvS64 value);
 NvBool nvRmAllocSysmem(NVDevEvoPtr pDevEvo, NvU32 memoryHandle,
                        NvU32 *ctxDmaFlags, void **ppBase, NvU64 size,
-                       NvKmsMemoryIsoType isoType);
+                       NvKmsMemoryIsoType isoType, NvBool contiguous);
 NvBool nvRMAllocateWindowChannels(NVDevEvoPtr pDevEvo);
 NvBool nvRMSetupEvoCoreChannel(NVDevEvoPtr pDevEvo);
 void nvRMFreeWindowChannels(NVDevEvoPtr pDevEvo);

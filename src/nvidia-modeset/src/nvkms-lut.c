@@ -211,7 +211,7 @@ static NVSurfaceEvoPtr AllocLutSurfaceEvoInSysmem(NVDevEvoPtr pDevEvo)
 
     /* Allocate the LUT memory from sysmem */
     if (!nvRmAllocSysmem(pDevEvo, memoryHandle, NULL, &pBase, size,
-                         NVKMS_MEMORY_ISO)) {
+                         NVKMS_MEMORY_ISO, FALSE /* contiguous */)) {
         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR,
                     "Unable to allocate LUT memory from sysmem");
         nvFreeUnixRmHandle(&pDevEvo->handleAllocator, memoryHandle);

@@ -362,7 +362,8 @@ NVHsSurfaceRec *nvHsAllocSurface(
 
     if (pDevEvo->requiresAllAllocationsInSysmem) {
         ret = nvRmAllocSysmem(pDevEvo, pHsSurface->rmHandle, NULL, NULL,
-                              sizeInBytes, isoType);
+                              sizeInBytes, isoType,
+                              FALSE /* contiguous */);
     } else {
         ret = AllocSurfaceVidmem(pDevEvo, pHsSurface->rmHandle, sizeInBytes,
                                  isoType);

@@ -2719,7 +2719,7 @@ NvBool nvRmSetDpmsEvo(NVDpyEvoPtr pDpyEvo, NvS64 value)
 
 NvBool nvRmAllocSysmem(NVDevEvoPtr pDevEvo, NvU32 memoryHandle,
                        NvU32 *ctxDmaFlags, void **ppBase, NvU64 size,
-                       NvKmsMemoryIsoType isoType)
+                       NvKmsMemoryIsoType isoType, NvBool contiguous)
 {
     NvU32 ret;
     NvBool bufferAllocated = FALSE;
@@ -2743,7 +2743,9 @@ NvBool nvRmAllocSysmem(NVDevEvoPtr pDevEvo, NvU32 memoryHandle,
     }
 
     memAllocParams.attr = DRF_DEF(OS32, _ATTR, _LOCATION, _PCI) |
-                          DRF_DEF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS) |
+                          (contiguous ?
+                           DRF_DEF(OS32, _ATTR, _PHYSICALITY, _CONTIGUOUS) :
+                           DRF_DEF(OS32, _ATTR, _PHYSICALITY, _NONCONTIGUOUS)) |
                           DRF_DEF(OS32, _ATTR, _FORMAT, _PITCH);
 
     if (pIOCoherencyModes->noncoherent) {
@@ -2847,10 +2849,15 @@ NvBool nvRmAllocEvoDma(NVDevEvoPtr pDevEvo, NVEvoDmaPtr pDma,
     /*
      * Setting NVKMS_MEMORY_NISO since nvRmAllocEvoDma() is currently only
      * called to allocate pushbuffer and notifier memory.
+     *
+     * The display hardware only gets the physical address of the first page
+     * and the limit, so anything larger than a page has to be contiguous, or
+     * the hardware accesses memory which isn't part of this allocation.
      */
     if (!nvRmAllocSysmem(pDevEvo, memoryHandle,
                          &localCtxDmaFlags, &pBase, limit + 1,
-                         NVKMS_MEMORY_NISO)) {
+                         NVKMS_MEMORY_NISO,
+                         (limit >= 4096) /* contiguous */)) {
         nvFreeUnixRmHandle(&pDevEvo->handleAllocator, memoryHandle);
 
         nvEvoLogDev(pDevEvo, EVO_LOG_ERROR, "Unable to allocate DMA memory");
