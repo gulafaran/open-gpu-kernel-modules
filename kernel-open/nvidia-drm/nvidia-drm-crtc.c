@@ -4260,6 +4260,12 @@ bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
                                                      &count, &time);
         }
     } else {
+        /* The flip happened at the vblank nearest to its event */
+        if (nv_flip->fenced && READ_ONCE(nv_flip->submit_time) == 0 &&
+            nv_crtc->vblank_period_ns != 0) {
+            WRITE_ONCE(nv_flip->submit_time,
+                       event_time - nv_crtc->vblank_period_ns / 2);
+        }
         usable = nv_crtc->vblank_intr_fired &&
                  nv_crtc->vblank_history_len > 0 &&
                  nv_crtc->vblank_duration_ns != 0 &&

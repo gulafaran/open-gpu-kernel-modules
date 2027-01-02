@@ -650,6 +650,9 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
              * then defer flip object processing to flip event from hardware.
              */
             if (__will_generate_flip_event(crtc, old_crtc_state)) {
+                const bool has_in_fence =
+                    __nv_drm_crtc_has_unsignaled_in_fence(state, crtc);
+
                 if (nv_drm_vblank_module_param && nv_new_crtc_state->nv_flip->event != NULL) {
                     drm_crtc_vblank_get(crtc);
                 }
@@ -657,14 +660,19 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
                 /*
                  * Tearing flips happen right away rather than at a vblank,
                  * and flips waiting on an acquire fence may happen vblanks
-                 * later; leave their submit time unset so their events are
-                 * reported at the vblank they arrive at. So do flips with
+                 * later; leave their submit time unset so tearing flips are
+                 * reported at the vblank they arrive at, and fenced ones at
+                 * the vblank nearest to their event. Also leave it for flips with
                  * VRR enabled that NVKMS hasn't reported VRR active for yet.
                  * With VRR active, a tearing flip's time comes from the
                  * raster position instead, see
                  * __nv_drm_crtc_tearing_flip_time().
                  */
                 nv_new_crtc_state->nv_flip->submit_time = 0;
+                nv_new_crtc_state->nv_flip->fenced =
+                    has_in_fence &&
+                    !__nv_drm_crtc_state_async_flip(new_crtc_state) &&
+                    !__nv_drm_crtc_state_vrr_enabled(new_crtc_state);
                 nv_new_crtc_state->nv_flip->raster_frame_valid = false;
                 nv_new_crtc_state->nv_flip->raster_active_end = 0;
                 nv_new_crtc_state->nv_flip->tearing_found = false;
@@ -678,7 +686,7 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
                      nv_new_crtc_state->nv_flip->tearing) &&
                     (nv_new_crtc_state->nv_flip->vrr ||
                      !__nv_drm_crtc_state_vrr_enabled(new_crtc_state)) &&
-                    !__nv_drm_crtc_has_unsignaled_in_fence(state, crtc) &&
+                    !has_in_fence &&
                     num_submitted_flips < ARRAY_SIZE(submitted_flips)) {
                     submitted_crtcs[num_submitted_flips] = nv_crtc;
                     submitted_flips[num_submitted_flips++] =

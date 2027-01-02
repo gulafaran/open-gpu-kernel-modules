@@ -264,6 +264,14 @@ struct nv_drm_flip {
     NvU64 submit_time;
 
     /**
+     * @fenced:
+     *
+     * A flip without VRR that had an unsignaled acquire fence when it was
+     * submitted. Its @submit_time is estimated from its @event_time.
+     */
+    bool fenced;
+
+    /**
      * @kick_time:
      *
      * CLOCK_MONOTONIC time (ns) just after NVKMS returned, so the hardware
