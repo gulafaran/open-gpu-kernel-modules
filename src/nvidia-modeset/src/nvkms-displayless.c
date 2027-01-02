@@ -461,7 +461,8 @@ static NvBool ProcessPendingFlips(
 
             if (!pFlip->usingSema) {
                 CoalesceFlipScanoutSurface(pDevEvo, &pVncScanoutSurface, pFlip);
-                nvSendFlipOccurredEventEvo(pDispEvo, apiHead, NVKMS_MAIN_LAYER);
+                nvSendFlipOccurredEventEvo(pDispEvo, apiHead, NVKMS_MAIN_LAYER,
+                                           nvkms_get_usec());
             } else {
                 void *pCpuAddress = pFlip->semaSurface.pSurfaceEvo->cpuAddress[0];
                 const NvU32 semaIndex = GetSemaphoreIndex(&pFlip->semaSurface);
@@ -480,7 +481,8 @@ static NvBool ProcessPendingFlips(
                     ReleaseLastSemaphore(pDevEvo, apiHead);
                     SetLastSemaphore(pDevEvo, &pFlip->semaSurface, pFlip->releaseValue, apiHead);
                     CoalesceFlipScanoutSurface(pDevEvo, &pVncScanoutSurface, pFlip);
-                    nvSendFlipOccurredEventEvo(pDispEvo, apiHead, NVKMS_MAIN_LAYER);
+                    nvSendFlipOccurredEventEvo(pDispEvo, apiHead, NVKMS_MAIN_LAYER,
+                                               nvkms_get_usec());
                 } else {
                     /* Blocked: stop processing this head */
                     anyPending = TRUE;

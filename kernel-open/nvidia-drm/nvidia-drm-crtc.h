@@ -255,11 +255,10 @@ struct nv_drm_flip {
     /**
      * @submit_time:
      *
-     * CLOCK_MONOTONIC time (ns) just before the flip was handed to NVKMS. The
-     * flip happens at the first vblank starting after NVKMS kicked it off to
-     * the hardware, which is after this. Zero if the flip may happen later
-     * (tearing flips, unsignaled acquire fences); tearing flips with VRR
-     * active have it set too, see @tearing.
+     * CLOCK_MONOTONIC time (ns) just before the flip was handed to NVKMS, so
+     * it happens at a vblank starting after this. Zero if the vblank can't be
+     * found from it (tearing flips, and unsignaled acquire fences with VRR);
+     * tearing flips with VRR active have it set too, see @tearing.
      */
     NvU64 submit_time;
 
@@ -279,6 +278,16 @@ struct nv_drm_flip {
      * flip happened before this. Protected by &drm_device.event_lock.
      */
     NvU64 event_time;
+
+    /**
+     * @complete_time:
+     *
+     * CLOCK_MONOTONIC time (ns) the flip's completion interrupt arrived, which
+     * can be well before @event_time. See
+     * __nv_drm_crtc_find_fixed_flip_vblank() and
+     * __nv_drm_crtc_raster_flip_time(). Protected by &drm_device.event_lock.
+     */
+    NvU64 complete_time;
 
     /*
      * @vrr:
@@ -303,7 +312,10 @@ struct nv_drm_flip {
      * @raster_frame, @raster_frame_valid:
      *
      * The hardware frame count just before the flip was handed to NVKMS, if
-     * known. Protected by &drm_device.vblank_time_lock.
+     * known. For flips that waited on an acquire fence, the one of the frame
+     * before the one that shows the flip, set when its event is handled; see
+     * __nv_drm_crtc_raster_flip_time(). Protected by
+     * &drm_device.vblank_time_lock.
      */
     u32 raster_frame;
     bool raster_frame_valid;
@@ -506,7 +518,7 @@ static inline struct nv_drm_crtc *to_nv_crtc(struct drm_crtc *crtc)
 
 bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
                                     struct nv_drm_flip **pp_nv_flip,
-                                    NvU64 event_time);
+                                    NvU64 event_time, NvU64 complete_time);
 
 bool nv_drm_crtc_has_pending_flip_events(struct nv_drm_crtc *nv_crtc);
 

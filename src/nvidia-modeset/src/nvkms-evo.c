@@ -4975,6 +4975,10 @@ CompletionNotifierEventDeferredWork(void *dataPtr, NvU32 dataU32)
 {
     NVDispFlipOccurredEventDataEvoRec *pEventData = dataPtr;
     const NvU32 reportedMask = dataU32 & FLIP_OCCURRED_EVENT_2HEADS1OR_MASK;
+    /* With 2Heads1OR, this is when the last of the two heads reported. */
+    const NvU32 eventUsLo = dataU32 & ~FLIP_OCCURRED_EVENT_2HEADS1OR_MASK;
+    const NvU64 nowUs = nvkms_get_usec();
+    const NvU64 eventUs = nowUs - (NvU32)((NvU32)nowUs - eventUsLo);
 
     /*
      * With 2Heads1OR, the completion notifier callback is registered on both
@@ -5002,17 +5006,12 @@ CompletionNotifierEventDeferredWork(void *dataPtr, NvU32 dataU32)
     }
 
     if (pEventData->layer == NVKMS_MAIN_LAYER) {
-        /* With 2Heads1OR, this is when the last of the two heads reported. */
-        const NvU32 eventUsLo = dataU32 & ~FLIP_OCCURRED_EVENT_2HEADS1OR_MASK;
-        const NvU64 nowUs = nvkms_get_usec();
-        const NvU64 eventUs = nowUs - (NvU32)((NvU32)nowUs - eventUsLo);
-
         nvVrrLfcNotifyFlipLatched(pEventData->pDispEvo, pEventData->apiHead,
                                   eventUs);
     }
 
     nvSendFlipOccurredEventEvo(pEventData->pDispEvo, pEventData->apiHead,
-                               pEventData->layer);
+                               pEventData->layer, eventUs);
 }
 
 static void QueueCompletionNotifierEvent(void *arg, const NvU32 reportedMask)

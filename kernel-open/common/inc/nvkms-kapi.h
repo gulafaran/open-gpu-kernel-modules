@@ -557,6 +557,8 @@ struct NvKmsKapiEventDynamicDisplayConnected {
 struct NvKmsKapiEventFlipOccurred {
     NvU32 head;
     NvU32 layer;
+    /* When the completion interrupt arrived, CLOCK_MONOTONIC_RAW in us */
+    NvU64 timeUs;
 };
 
 struct NvKmsKapiDpyCRC32 {

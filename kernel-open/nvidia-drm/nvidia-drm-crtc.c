@@ -3796,19 +3796,17 @@ failed:
  * so the DRM core's "current" vblank count and timestamp don't necessarily
  * belong to the flip.
  *
- * Instead, keep a short history of handled vblanks and report each flip at
- * the first vblank that started after NVKMS kicked it off to the hardware.
- * That happens somewhere inside applyModeSetConfig(), which may wait for the
- * NVKMS lock or push buffer space, so only the times before and after the
- * call are known. A vblank starting in between is ambiguous; the flip
- * happened at it only if the next vblank started after the flip event was
- * handled, see __nv_drm_crtc_find_flip_vblank(). If the vblank of a flip
- * hasn't been handled yet, hold the event until it is.
+ * Instead, keep a short history of handled vblanks, and report each flip at
+ * the one its completion interrupt says it happened at. The hardware raises the
+ * interrupt once it has processed the flip, which can be long before that
+ * vblank. It takes a few hundred us, so a flip kicked off shortly before a
+ * vblank can miss it; the hardware then finishes it, and raises the interrupt,
+ * during the next scanout. See __nv_drm_crtc_find_fixed_flip_vblank(). If the
+ * vblank of a flip hasn't been handled yet, hold the event until it is.
  *
- * Flips that may happen later than that are left without a submit time and
- * reported at the current vblank like before: tearing flips and flips waiting
- * on an unsignaled acquire fence. With VRR active, tearing flips are reported
- * from the raster position instead, see __nv_drm_crtc_tearing_flip_time().
+ * Tearing flips are left without a submit time and reported at the current
+ * vblank like before. With VRR active, they are reported from the raster
+ * position instead, see __nv_drm_crtc_tearing_flip_time().
  *
  * With VRR, the raster stops at the end of the front porch after each scanout
  * and waits for a flip. A vblank timestamp assumes a blanking interval of the
@@ -3879,11 +3877,52 @@ static void __nv_drm_crtc_send_flip_events_at(struct nv_drm_crtc *nv_crtc,
 }
 
 /*
- * Find the handled vblank nv_flip happened at: the first one that started
- * after the hardware got the flip, which was between its submit_time and
- * kick_time, and before its event_time. Returns false if that vblank hasn't
- * been handled yet or it can't be told yet. Called with dev->vblank_time_lock
- * held, and only with a non-empty history.
+ * Find the handled vblank a flip at a fixed refresh rate happened at: the first
+ * one that started after the flip was submitted, and whose blanking ended after
+ * the flip's completion interrupt.
+ *
+ * The interrupt of a flip that made it to a vblank can arrive slightly after the
+ * vblank started, just from interrupt latency. That of a flip that missed it
+ * only arrives once the next scanout is running (on an AD104 about 0.5 ms after
+ * it started at 2560x1600@240), so the end of the blanking separates the two.
+ *
+ * Returns false if that vblank hasn't been handled yet. Called with
+ * dev->vblank_time_lock held.
+ */
+static bool
+__nv_drm_crtc_find_fixed_flip_vblank(const struct nv_drm_crtc *nv_crtc,
+                                     const struct nv_drm_flip *nv_flip,
+                                     u64 *count, NvU64 *time)
+{
+    const unsigned int len = nv_crtc->vblank_history_len;
+    const unsigned int first =
+        (nv_crtc->vblank_history_next + NV_DRM_VBLANK_HISTORY - len) %
+        NV_DRM_VBLANK_HISTORY;
+    const NvU64 submit_time = READ_ONCE(nv_flip->submit_time);
+    unsigned int i;
+
+    for (i = 0; i < len; i++) {
+        const unsigned int idx = (first + i) % NV_DRM_VBLANK_HISTORY;
+        /* The timestamp is that of the first active line */
+        const NvU64 blank_end = nv_crtc->vblank_history[idx].time;
+
+        if (blank_end - nv_crtc->vblank_duration_ns >= submit_time &&
+            blank_end >= nv_flip->complete_time) {
+            *count = nv_crtc->vblank_history[idx].count;
+            *time = blank_end;
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/*
+ * Find the handled vblank a VRR flip happened at if the raster can't be used:
+ * the first one that started after the hardware got the flip, which was between
+ * its submit_time and kick_time, and before its event_time. Returns false if
+ * that vblank hasn't been handled yet or it can't be told yet. Called with
+ * dev->vblank_time_lock held, and only with a non-empty history.
  */
 static bool __nv_drm_crtc_find_flip_vblank(const struct nv_drm_crtc *nv_crtc,
                                            const struct nv_drm_flip *nv_flip,
@@ -3964,18 +4003,21 @@ enum nv_drm_raster_flip {
 /*
  * Find when a VRR flip is scanned out from the raster position, which the
  * event handling below only has to infer. If the raster restarted since the
- * flip was submitted, or it isn't known when it was submitted, this frame or
- * the one the raster is about to start shows it. The flip's event can arrive
- * right after the flip is submitted during a scanout, long before the flip
- * happens at the end of that scanout. Called with dev->event_lock and
+ * flip was submitted, this frame or the one the raster is about to start shows
+ * it. The flip's event can arrive right after the flip is submitted during a
+ * scanout, long before the flip happens at the end of that scanout.
+ *
+ * A flip that waited on an acquire fence may have been submitted frames ago.
+ * Its completion interrupt arrives before the first active line of the frame
+ * that shows it, so if that is later than the one of the current scanout, the
+ * flip waits for the end of this scanout too. Called with dev->event_lock and
  * dev->vblank_time_lock held.
  */
 static enum nv_drm_raster_flip
 __nv_drm_crtc_raster_flip_time(struct nv_drm_crtc *nv_crtc,
-                               const struct nv_drm_flip *nv_flip,
+                               struct nv_drm_flip *nv_flip,
                                u64 *count, NvU64 *time)
 {
-    const bool submitted = nv_flip->raster_frame_valid;
     u32 frame, line, flip_count;
     NvU64 now;
 
@@ -3985,14 +4027,36 @@ __nv_drm_crtc_raster_flip_time(struct nv_drm_crtc *nv_crtc,
     }
     now = ktime_get_ns();
 
+    if (!nv_flip->raster_frame_valid) {
+        bool shown;
+
+        /*
+         * Whether the raster started a frame for the flip already. While it is
+         * blanking or waiting, that frame's scanout has ended too, which takes
+         * at least the time from vertical sync to the end of a scanout.
+         */
+        if (line < nv_crtc->raster_blank_start) {
+            shown = nv_flip->complete_time <=
+                    __nv_drm_crtc_raster_first_active(nv_crtc, line, now);
+        } else {
+            shown = now > nv_flip->complete_time +
+                          nv_crtc->raster_blank_start * nv_crtc->raster_line_ns;
+        }
+
+        /* From here on it is like a flip submitted during the frame before */
+        nv_flip->raster_frame = (shown ? frame - 1 : frame) &
+                                NV_DRM_RASTER_FRAME_MASK;
+        nv_flip->raster_frame_valid = true;
+    }
+
     if (line < nv_crtc->raster_blank_start) {
         /* The flip can't be on screen if the raster hasn't restarted */
-        if (submitted && nv_flip->raster_frame == frame) {
+        if (nv_flip->raster_frame == frame) {
             return NV_DRM_RASTER_FLIP_WAIT;
         }
         *time = __nv_drm_crtc_raster_first_active(nv_crtc, line, now);
         flip_count = frame;
-    } else if (!submitted || nv_flip->raster_frame == frame) {
+    } else if (nv_flip->raster_frame == frame) {
         /* The raster is about to restart for the flip */
         *time = __nv_drm_crtc_raster_first_active(nv_crtc, line, now);
         flip_count = frame + 1;
@@ -4145,8 +4209,11 @@ static void __nv_drm_crtc_process_pending_flip_events(struct nv_drm_crtc *nv_crt
         } else if (raster == NV_DRM_RASTER_FLIP_WAIT && !all) {
             found = false;
         } else if (nv_crtc->vblank_history_len > 0) {
-            found = __nv_drm_crtc_find_flip_vblank(nv_crtc, nv_flip,
-                                                   &count, &time);
+            found = nv_flip->vrr ?
+                __nv_drm_crtc_find_flip_vblank(nv_crtc, nv_flip,
+                                               &count, &time) :
+                __nv_drm_crtc_find_fixed_flip_vblank(nv_crtc, nv_flip,
+                                                     &count, &time);
             if (!found && all) {
                 const unsigned int last =
                     (nv_crtc->vblank_history_next + NV_DRM_VBLANK_HISTORY - 1) %
@@ -4232,7 +4299,7 @@ static bool __nv_drm_crtc_find_vrr_flip_time(struct nv_drm_crtc *nv_crtc,
  */
 bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
                                     struct nv_drm_flip **pp_nv_flip,
-                                    NvU64 event_time)
+                                    NvU64 event_time, NvU64 complete_time)
 {
     struct drm_device *dev = nv_crtc->base.dev;
     struct nv_drm_flip *nv_flip = *pp_nv_flip;
@@ -4246,12 +4313,13 @@ bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
     }
 
     nv_flip->event_time = event_time;
+    nv_flip->complete_time = complete_time;
 
     spin_lock_irqsave(&dev->vblank_time_lock, irqflags);
     if (nv_flip->vrr) {
-        /* Flips waiting on an acquire fence happened about now */
+        /* The hardware got flips waiting on an acquire fence about then */
         if (READ_ONCE(nv_flip->submit_time) == 0) {
-            WRITE_ONCE(nv_flip->submit_time, event_time);
+            WRITE_ONCE(nv_flip->submit_time, complete_time);
         }
         usable = nv_crtc->vblank_duration_ns != 0 &&
                  nv_crtc->vblank_active_ns != 0;
@@ -4265,8 +4333,8 @@ bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
                  nv_crtc->vblank_duration_ns != 0 &&
                  READ_ONCE(nv_flip->submit_time) != 0;
         if (usable) {
-            found = __nv_drm_crtc_find_flip_vblank(nv_crtc, nv_flip,
-                                                   &count, &time);
+            found = __nv_drm_crtc_find_fixed_flip_vblank(nv_crtc, nv_flip,
+                                                         &count, &time);
         }
     }
     spin_unlock_irqrestore(&dev->vblank_time_lock, irqflags);
@@ -4544,7 +4612,7 @@ void nv_drm_crtc_set_flip_raster_frame(struct nv_drm_crtc *nv_crtc,
 
 bool nv_drm_crtc_handle_flip_events(struct nv_drm_crtc *nv_crtc,
                                     struct nv_drm_flip **pp_nv_flip,
-                                    NvU64 event_time)
+                                    NvU64 event_time, NvU64 complete_time)
 {
     return false;
 }

@@ -655,11 +655,14 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
                 }
 
                 /*
-                 * Tearing flips happen right away rather than at a vblank,
-                 * and flips waiting on an acquire fence may happen vblanks
-                 * later; leave their submit time unset so their events are
-                 * reported at the vblank they arrive at. So do flips with
-                 * VRR enabled that NVKMS hasn't reported VRR active for yet.
+                 * Tearing flips happen right away rather than at a vblank;
+                 * leave their submit time unset so their events are reported
+                 * at the vblank they arrive at. So do flips with VRR enabled
+                 * that NVKMS hasn't reported VRR active for yet, or that wait
+                 * on an acquire fence and may happen vblanks later. The
+                 * completion interrupt tells when such a flip happened, also
+                 * without VRR, see __nv_drm_crtc_raster_flip_time() and
+                 * __nv_drm_crtc_find_fixed_flip_vblank().
                  * With VRR active, a tearing flip's time comes from the
                  * raster position instead, see
                  * __nv_drm_crtc_tearing_flip_time().
@@ -678,7 +681,8 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
                      nv_new_crtc_state->nv_flip->tearing) &&
                     (nv_new_crtc_state->nv_flip->vrr ||
                      !__nv_drm_crtc_state_vrr_enabled(new_crtc_state)) &&
-                    !__nv_drm_crtc_has_unsignaled_in_fence(state, crtc) &&
+                    (!nv_new_crtc_state->nv_flip->vrr ||
+                     !__nv_drm_crtc_has_unsignaled_in_fence(state, crtc)) &&
                     num_submitted_flips < ARRAY_SIZE(submitted_flips)) {
                     submitted_crtcs[num_submitted_flips] = nv_crtc;
                     submitted_flips[num_submitted_flips++] =
@@ -723,7 +727,8 @@ nv_drm_atomic_apply_modeset_config(struct drm_device *dev,
 
     /*
      * NVKMS hands the flips to the hardware between these two times, which
-     * bounds the vblank they happen at, see nv_drm_crtc_handle_flip_events().
+     * helps to find the vblank they happen at, see
+     * nv_drm_crtc_handle_flip_events().
      */
     if (num_submitted_flips > 0) {
         const NvU64 submit_time = ktime_get_ns();
@@ -972,11 +977,13 @@ static void nv_drm_crtc_send_vblank_event(struct drm_crtc *crtc,
 /**
  * __nv_drm_handle_flip_event - handle flip occurred event
  * @nv_crtc: crtc on which flip has been occurred
+ * @complete_time: CLOCK_MONOTONIC time (ns) of the completion interrupt
  *
  * This handler dequeues the first nv_drm_flip from the crtc's flip_list,
  * generates an event if requested at flip time, and frees the nv_drm_flip.
  */
-static void __nv_drm_handle_flip_event(struct nv_drm_crtc *nv_crtc)
+static void __nv_drm_handle_flip_event(struct nv_drm_crtc *nv_crtc,
+                                       NvU64 complete_time)
 {
     struct drm_device *dev = nv_crtc->base.dev;
     struct nv_drm_device *nv_dev = to_nv_device(dev);
@@ -991,7 +998,8 @@ static void __nv_drm_handle_flip_event(struct nv_drm_crtc *nv_crtc)
     spin_lock(&dev->event_lock);
     nv_flip = nv_drm_crtc_dequeue_flip(nv_crtc);
     if (likely(nv_flip != NULL) &&
-        !nv_drm_crtc_handle_flip_events(nv_crtc, &nv_flip, event_time)) {
+        !nv_drm_crtc_handle_flip_events(nv_crtc, &nv_flip, event_time,
+                                        complete_time)) {
         struct nv_drm_flip *nv_deferred_flip, *nv_next_deferred_flip;
 
         if (nv_flip->event != NULL) {
@@ -1478,7 +1486,7 @@ int nv_drm_atomic_commit(struct drm_device *dev,
                     nv_dev,
                     "Flip event timeout on head %u", nv_crtc->head);
                 while (!list_empty(&nv_crtc->flip_list)) {
-                    __nv_drm_handle_flip_event(nv_crtc);
+                    __nv_drm_handle_flip_event(nv_crtc, ktime_get_ns());
                 }
             }
         }
@@ -1492,7 +1500,7 @@ int nv_drm_atomic_commit(struct drm_device *dev,
 }
 
 void nv_drm_handle_flip_occurred(struct nv_drm_device *nv_dev,
-                                 NvU32 head, NvU32 plane)
+                                 NvU32 head, NvU32 plane, NvU64 time_us)
 {
     struct nv_drm_crtc *nv_crtc = nv_drm_crtc_lookup(nv_dev, head);
 
@@ -1500,7 +1508,10 @@ void nv_drm_handle_flip_occurred(struct nv_drm_device *nv_dev,
         return;
     }
 
-    __nv_drm_handle_flip_event(nv_crtc);
+    /* NVKMS uses CLOCK_MONOTONIC_RAW, DRM CLOCK_MONOTONIC */
+    __nv_drm_handle_flip_event(nv_crtc,
+                               time_us * NSEC_PER_USEC +
+                               ktime_get_ns() - ktime_get_raw_ns());
 }
 
 #endif

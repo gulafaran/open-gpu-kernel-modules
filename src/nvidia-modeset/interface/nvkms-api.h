@@ -3356,6 +3356,11 @@ struct NvKmsEventFlipOccurred {
     NvKmsDeviceHandle deviceHandle;
     NvU32 head;
     NvU32 layer;
+    /*
+     * When the completion interrupt arrived, in nvkms_get_usec() time.  This
+     * must not make struct NvKmsEvent larger, see NvKmsEventDpyCpTopologyChanged.
+     */
+    NvU64 timeUs NV_ALIGN_BYTES(8);
 };
 
 

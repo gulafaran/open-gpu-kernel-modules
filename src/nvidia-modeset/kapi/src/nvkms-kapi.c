@@ -4643,6 +4643,8 @@ static void DispatchKmsEvent
                 pEvent->u.flipOccurred.head;
             kapiEvent.u.flipOccurred.layer =
                 pEvent->u.flipOccurred.layer;
+            kapiEvent.u.flipOccurred.timeUs =
+                pEvent->u.flipOccurred.timeUs;
             break;
         default:
             return;

@@ -48,7 +48,7 @@ void nv_drm_held_fbs_fini(struct nv_drm_device *nv_dev);
 
 
 void nv_drm_handle_flip_occurred(struct nv_drm_device *nv_dev,
-                                 NvU32 head, NvU32 plane);
+                                 NvU32 head, NvU32 plane, NvU64 time_us);
 
 int nv_drm_shut_down_all_crtcs(struct drm_device *dev);
 

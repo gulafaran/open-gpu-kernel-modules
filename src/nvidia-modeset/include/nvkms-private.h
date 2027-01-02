@@ -53,7 +53,8 @@ void nvSendFrameLockAttributeChangedEventEvo(
     const NvS64 value);
 
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
-                                const NvU32 apiHead, const NvU32 layer);
+                                const NvU32 apiHead, const NvU32 layer,
+                                const NvU64 timeUs);
 
 void nvSendUnicastEvent(struct NvKmsPerOpen *pOpen);
 

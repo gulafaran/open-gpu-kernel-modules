@@ -6846,7 +6846,8 @@ void nvSendFrameLockAttributeChangedEventEvo(
 
 
 void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
-                                const NvU32 apiHead, const NvU32 layer)
+                                const NvU32 apiHead, const NvU32 layer,
+                                const NvU64 timeUs)
 {
     struct NvKmsPerOpen *pOpen;
     const NvU32 eventType = NVKMS_EVENT_TYPE_FLIP_OCCURRED;
@@ -6883,6 +6884,7 @@ void nvSendFlipOccurredEventEvo(const NVDispEvoRec *pDispEvo,
         event.u.flipOccurred.deviceHandle = deviceHandle;
         event.u.flipOccurred.head = apiHead;
         event.u.flipOccurred.layer = layer;
+        event.u.flipOccurred.timeUs = timeUs;
 
         SendEvent(pOpen, &event);
     }
